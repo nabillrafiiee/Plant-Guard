@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
 
@@ -37,10 +38,10 @@ class _HomeShellState extends ConsumerState<HomeShell> {
     super.dispose();
   }
 
-  void _select(int index) => widget.shell.goBranch(
-        index,
-        initialLocation: index == widget.shell.currentIndex,
-      );
+  void _select(int index) {
+    if (index != widget.shell.currentIndex) HapticFeedback.selectionClick();
+    widget.shell.goBranch(index, initialLocation: index == widget.shell.currentIndex);
+  }
 
   @override
   Widget build(BuildContext context) {

@@ -48,7 +48,7 @@ class PlantRepository {
         .from('events')
         .select('id,created_at,type,message')
         .eq('device_id', deviceId)
-        .inFilter('type', ['manual_shot', 'auto_shot'])
+        .inFilter('type', ['manual_shot', 'auto_shot', 'timed_water'])
         .gte('created_at', sinceUtc)
         .order('created_at', ascending: true)
         .limit(1000);
@@ -74,6 +74,12 @@ class PlantRepository {
   Future<void> setAuto(bool enabled) => _db
       .from('device_settings')
       .update({'auto_enabled': enabled})
+      .eq('device_id', deviceId);
+
+  /// [hours] = 0 turns the timer off. Changing [hours] restarts the countdown.
+  Future<void> setSchedule({required int hours, required int shots}) => _db
+      .from('device_settings')
+      .update({'schedule_hours': hours, 'schedule_shots': shots})
       .eq('device_id', deviceId);
 
   Future<DateTime> _stampCommand(String column) async {

@@ -1,6 +1,8 @@
 import 'package:flutter/cupertino.dart';
 import 'package:flutter/material.dart';
 
+import 'motion.dart';
+
 /// Yes/no dialog: Material on Android, Cupertino-style on iOS.
 Future<bool> confirmDialog(
   BuildContext context, {
@@ -12,25 +14,29 @@ Future<bool> confirmDialog(
     TargetPlatform.iOS || TargetPlatform.macOS => true,
     _ => false,
   };
-  Widget action(String label, bool result, {bool primary = false}) => isApple
-      ? CupertinoDialogAction(
-          isDefaultAction: primary,
-          onPressed: () => Navigator.of(context).pop(result),
-          child: Text(label),
-        )
-      : TextButton(
-          onPressed: () => Navigator.of(context).pop(result),
-          child: Text(label),
-        );
+  // Close with the dialog's own context. The caller's context belongs to the
+  // tab's navigator, so popping it would remove the page behind the dialog
+  // (that left a black screen after "Log out").
+  Widget action(BuildContext dialogContext, String label, bool result, {bool primary = false}) =>
+      isApple
+          ? CupertinoDialogAction(
+              isDefaultAction: primary,
+              onPressed: () => Navigator.of(dialogContext).pop(result),
+              child: Text(label),
+            )
+          : TextButton(
+              onPressed: () => Navigator.of(dialogContext).pop(result),
+              child: Text(label),
+            );
 
   final result = await showAdaptiveDialog<bool>(
     context: context,
-    builder: (context) => AlertDialog.adaptive(
+    builder: (dialogContext) => AlertDialog.adaptive(
       title: Text(title),
       content: Text(message),
       actions: [
-        action('Cancel', false),
-        action(confirmLabel, true, primary: true),
+        action(dialogContext, 'Cancel', false),
+        action(dialogContext, confirmLabel, true, primary: true),
       ],
     ),
   );
@@ -57,43 +63,52 @@ class PageBody extends StatelessWidget {
 }
 
 /// Green / grey dot with a label: device online or offline.
+/// The dot gently pulses while the device is live.
 class OnlineDot extends StatelessWidget {
-  const OnlineDot({super.key, required this.online, this.label});
+  const OnlineDot({super.key, required this.online, this.label, this.pill = false});
 
   final bool online;
   final String? label;
 
+  /// Draw a rounded background behind the dot and label.
+  final bool pill;
+
   @override
   Widget build(BuildContext context) {
     final c = Theme.of(context).colorScheme;
-    final color = online ? const Color(0xFF2EB85C) : c.outline;
-    return Semantics(
-      label: online ? 'Device online' : 'Device offline',
-      child: Row(
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          AnimatedContainer(
-            duration: const Duration(milliseconds: 300),
-            width: 10,
-            height: 10,
-            decoration: BoxDecoration(
-              color: color,
-              shape: BoxShape.circle,
-              boxShadow: online
-                  ? [BoxShadow(color: color.withValues(alpha: 0.5), blurRadius: 6)]
-                  : null,
-            ),
-          ),
-          const SizedBox(width: 8),
-          Flexible(
+    final color = online ? const Color(0xFF2EA358) : c.outline;
+    final row = Row(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        PulseDot(color: color, active: online),
+        const SizedBox(width: 4),
+        Flexible(
+          child: AnimatedSwitcher(
+            duration: Motion.medium,
             child: Text(
               label ?? (online ? 'Online' : 'Offline'),
-              style: Theme.of(context).textTheme.bodySmall?.copyWith(color: c.onSurfaceVariant),
+              key: ValueKey(label ?? online),
+              style: Theme.of(context).textTheme.labelMedium?.copyWith(color: c.onSurfaceVariant),
               overflow: TextOverflow.ellipsis,
             ),
           ),
-        ],
-      ),
+        ),
+      ],
+    );
+    return Semantics(
+      label: online ? 'Device online' : 'Device offline',
+      child: pill
+          ? AnimatedContainer(
+              duration: Motion.medium,
+              padding: const EdgeInsets.fromLTRB(4, 4, 12, 4),
+              decoration: BoxDecoration(
+                color: c.surfaceContainerLow,
+                borderRadius: BorderRadius.circular(99),
+                border: Border.all(color: c.outlineVariant),
+              ),
+              child: row,
+            )
+          : row,
     );
   }
 }
@@ -118,8 +133,8 @@ class AlertBanner extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final c = Theme.of(context).colorScheme;
-    final bg = error ? c.errorContainer : c.secondaryContainer;
-    final fg = error ? c.onErrorContainer : c.onSecondaryContainer;
+    final bg = error ? c.tertiaryContainer : c.secondaryContainer;
+    final fg = error ? c.onTertiaryContainer : c.onSecondaryContainer;
     final text = Theme.of(context).textTheme;
     return Container(
       padding: const EdgeInsets.fromLTRB(16, 14, 12, 14),

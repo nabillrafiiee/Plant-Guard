@@ -22,6 +22,7 @@ class DeviceStatus {
     this.rssi,
     this.uptimeS,
     this.firmware,
+    this.nextWaterInS,
   });
 
   factory DeviceStatus.fromMap(Map<String, dynamic> m) => DeviceStatus(
@@ -38,6 +39,7 @@ class DeviceStatus {
         rssi: _int(m['rssi']),
         uptimeS: _int(m['uptime_s']),
         firmware: m['fw'] as String?,
+        nextWaterInS: _int(m['next_water_in_s']),
       );
 
   final DateTime updatedAt;
@@ -54,6 +56,9 @@ class DeviceStatus {
   final int? uptimeS;
   final String? firmware;
 
+  /// Seconds until the next timed watering, as of [updatedAt]. Null = timer off.
+  final int? nextWaterInS;
+
   bool isOnlineAt(DateTime now, Duration offlineAfter) =>
       now.difference(updatedAt) < offlineAfter;
 }
@@ -65,6 +70,9 @@ class DeviceSettings {
     this.waterNowAt,
     this.clearFaultAt,
     this.updatedAt,
+    this.scheduleHours = 0,
+    this.scheduleShots = 1,
+    this.scheduleSetAt,
   });
 
   factory DeviceSettings.fromMap(Map<String, dynamic> m) => DeviceSettings(
@@ -72,9 +80,19 @@ class DeviceSettings {
         waterNowAt: _date(m['water_now_at']),
         clearFaultAt: _date(m['clear_fault_at']),
         updatedAt: _date(m['updated_at']),
+        scheduleHours: _int(m['schedule_hours']) ?? 0,
+        scheduleShots: _int(m['schedule_shots']) ?? 1,
+        scheduleSetAt: _date(m['schedule_set_at']),
       );
 
   final bool autoEnabled;
+
+  /// Timed watering interval in hours. 0 = timer off.
+  final int scheduleHours;
+
+  /// Shots (of DeviceRules.shotSeconds each) per timed watering.
+  final int scheduleShots;
+  final DateTime? scheduleSetAt;
   final DateTime? waterNowAt;
   final DateTime? clearFaultAt;
   final DateTime? updatedAt;
@@ -101,7 +119,8 @@ class PlantEvent {
   final String type;
   final String? message;
 
-  bool get isPumpShot => type == 'manual_shot' || type == 'auto_shot';
+  bool get isPumpShot =>
+      type == 'manual_shot' || type == 'auto_shot' || type == 'timed_water';
 }
 
 /// One averaged point for the history charts (function readings_history).

@@ -4,7 +4,7 @@
 #pragma once
 
 // Wi-Fi (2.4 GHz only, the ESP32 can't see 5 GHz)
-#define WIFI_SSID     "your-wifi-name"
+#define WIFI_SSID     "Notyourwifi"
 #define WIFI_PASS     "your-wifi-password"
 
 // Supabase > Project Settings > Data API / API Keys

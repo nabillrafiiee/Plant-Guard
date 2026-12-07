@@ -9,7 +9,7 @@
   Setup   : copy secrets.example.h to secrets.h and fill it in.
 
   What it does
-  - Reads soil moisture, air temp/humidity and a low-water sensor every 2 s
+  - Reads soil moisture (two pots, one shared pump), air temp/humidity and a low-water sensor every 2 s
   - Waters in short shots with a soak wait between them (never long runs)
   - Stops and alerts if the tank is low or the soil won't get wet
   - Keeps watering on its own when Wi-Fi or Supabase is down
@@ -31,10 +31,11 @@
 
 // ===== 1. Device =====
 const char DEVICE_ID[]  = "plant-guard-1";   // must match the row in device_settings
-const char FW_VERSION[] = "2.0.0";
+const char FW_VERSION[] = "2.2.0";
 
 // ===== 2. Pins =====
-const int PIN_SOIL      = 34;  // capacitive soil sensor AOUT
+const int PIN_SOIL      = 34;  // capacitive soil sensor AOUT (pot 1)
+const int PIN_SOIL2     = 32;  // 2nd capacitive soil sensor AOUT (pot 2). ADC1 pin: works with Wi-Fi on
 const int PIN_WATER_SIG = 35;  // water level sensor S
 const int PIN_WATER_PWR = 26;  // water level sensor +  (powered only while reading)
 const int PIN_DHT       = 4;   // DHT22 DAT
@@ -46,16 +47,24 @@ const bool RELAY_ACTIVE_LOW = true;
 // ===== 3. Calibration =====
 const int SOIL_RAW_DRY  = 2440;  // capacitive sensor in air (measured)
 const int SOIL_RAW_WET  = 1060;  // capacitive sensor in water up to the line (measured)
+// Pot 2. Every sensor reads a little differently: measure this one in air and
+// in water (type s in the Serial Monitor) and put its own numbers here.
+const bool SOIL2_ENABLED = true;   // false = no 2nd sensor plugged in
+const int SOIL2_RAW_DRY = 2440;
+const int SOIL2_RAW_WET = 1060;
 const int WATER_OK_RAW  = 600;   // strip needs ~1 cm+ in water to count as OK (measured)
 const int WATER_HYST    = 100;   // must rise this much above WATER_OK_RAW to count as refilled
 
 // ===== 4. Watering rules =====
+// Both pots share one pump, so the driest pot decides: start when either pot
+// is below START, stop when every pot is at or above STOP.
 const int SOIL_START_PCT = 35;               // start watering below this
 const int SOIL_STOP_PCT  = 60;               // stop the cycle at or above this
 const unsigned long PUMP_SHOT_MS   = 3000;   // one shot of water
 const unsigned long SOAK_MS        = 60000;  // wait after each shot before deciding again
 const int MAX_SHOTS                = 8;      // shots per cycle before giving up (fault)
 const unsigned long MANUAL_GAP_MS  = 10000;  // minimum time between "Water now" shots
+const unsigned long TIMED_GAP_MS   = 20000;  // pause between the shots of one timed watering
 
 // ===== 5. Timing =====
 const unsigned long READ_INTERVAL_MS     = 2000;    // DHT22 needs at least 2 s
@@ -76,6 +85,9 @@ int   soilPct = 0;
 int   waterRaw = 0;
 bool  waterOk = true;       // start "OK" so an empty tank at boot still raises the alert
 bool  soilSensorOk = true;
+int   soil2Raw = 0;
+int   soil2Pct = 0;
+bool  soil2SensorOk = true;
 
 bool autoEnabled = true;      // replaced by the app's setting on the first heartbeat
 bool needsWater = false;      // latched between START and STOP thresholds
@@ -87,6 +99,16 @@ unsigned long pumpStartedAt = 0;
 unsigned long lastShotEndedAt = 0;   // 0 at boot = wait one soak before first auto shot
 unsigned long lastManualShotAt = 0;
 bool manualShotDone = false;         // false until the first manual shot since boot
+
+// Timed watering (set in the app): every scheduleHours, give scheduleShots
+// shots unless the soil is already moist. The server keeps the countdown.
+int  scheduleHours = 0;              // 0 = timer off
+int  scheduleShots = 1;
+bool scheduleKnown = false;          // true once the server has told us when it's due
+unsigned long scheduleDueAt = 0;     // millis() when the next timed watering is due
+bool timedRanSinceBoot = false;
+unsigned long lastTimedAt = 0;       // local guard so one due time never runs twice
+int  timedShotsLeft = 0;
 
 unsigned long lastReadAt = 0;
 unsigned long lastHeartbeatAt = 0;
@@ -200,20 +222,48 @@ int readAnalogAvg(int pin, int samples) {
   return (int)(sum / samples);
 }
 
+// One capacitive sensor. pot = 1 or 2, used in the messages.
+void readSoil(int pot, int pin, int rawDry, int rawWet, int &raw, int &pct, bool &ok) {
+  raw = readAnalogAvg(pin, 16);
+  bool wasOk = ok;
+  ok = (raw > 300 && raw < 3900);  // outside = unplugged / shorted
+  long p = (long)(rawDry - raw) * 100L / (rawDry - rawWet);
+  pct = (int)constrain(p, 0L, 100L);
+  if (wasOk && !ok) {
+    queueEvent("sensor_fault", true,
+               "Soil sensor %d reading looks wrong (raw %d). It is ignored until fixed - check the wiring.",
+               pot, raw);
+    stateChanged = true;
+  } else if (!wasOk && ok) {
+    queueEvent("sensor_ok", false, "Soil sensor %d reading back to normal.", pot);
+    stateChanged = true;
+  }
+}
+
+bool soil2Used() { return SOIL2_ENABLED && soil2SensorOk; }
+
+// At least one working soil sensor? With none, auto and timed watering pause.
+bool anySoilOk() { return soilSensorOk || soil2Used(); }
+
+// The driest working pot: this one decides when to water and when to stop.
+int driestPct() {
+  if (soilSensorOk && soil2Used()) return min(soilPct, soil2Pct);
+  return soilSensorOk ? soilPct : soil2Pct;
+}
+
+// "soil 42%" or "soil 42% / 55%" for messages.
+const char *soilText() {
+  static char buf[40];
+  if (SOIL2_ENABLED) snprintf(buf, sizeof(buf), "soil %d%% / %d%%", soilPct, soil2Pct);
+  else snprintf(buf, sizeof(buf), "soil %d%%", soilPct);
+  return buf;
+}
+
 void readSensors() {
   // Soil (capacitive: higher raw = drier)
-  soilRaw = readAnalogAvg(PIN_SOIL, 16);
-  bool wasSoilOk = soilSensorOk;
-  soilSensorOk = (soilRaw > 300 && soilRaw < 3900);  // outside = unplugged / shorted
-  long pct = (long)(SOIL_RAW_DRY - soilRaw) * 100L / (SOIL_RAW_DRY - SOIL_RAW_WET);
-  soilPct = (int)constrain(pct, 0L, 100L);
-  if (wasSoilOk && !soilSensorOk) {
-    queueEvent("sensor_fault", true,
-               "Soil sensor reading looks wrong (raw %d). Auto watering paused - check the wiring.", soilRaw);
-    stateChanged = true;
-  } else if (!wasSoilOk && soilSensorOk) {
-    queueEvent("sensor_ok", false, "Soil sensor reading back to normal.");
-    stateChanged = true;
+  readSoil(1, PIN_SOIL, SOIL_RAW_DRY, SOIL_RAW_WET, soilRaw, soilPct, soilSensorOk);
+  if (SOIL2_ENABLED) {
+    readSoil(2, PIN_SOIL2, SOIL2_RAW_DRY, SOIL2_RAW_WET, soil2Raw, soil2Pct, soil2SensorOk);
   }
 
   // Water level: power the strip only while reading (stops corrosion)
@@ -239,6 +289,9 @@ void readSensors() {
   tempC = dht.readTemperature();
   humidity = dht.readHumidity();
 
+  if (SOIL2_ENABLED) {
+    Serial.printf("soil2 raw=%d (%d%%)%s | ", soil2Raw, soil2Pct, soil2SensorOk ? "" : " SENSOR?");
+  }
   Serial.printf("soil raw=%d (%d%%)%s | water raw=%d %s | T=%.1fC RH=%.1f%% | pump=%d auto=%d fault=%d | wifi=%d\n",
                 soilRaw, soilPct, soilSensorOk ? "" : " SENSOR?", waterRaw,
                 waterOk ? "OK" : "LOW", tempC, humidity, pumpOn, autoEnabled, faultLocked,
@@ -248,13 +301,15 @@ void readSensors() {
 // ------------------------------------------------------------------
 // Automatic watering: short shots, soak, re-check, give up after MAX_SHOTS
 void autoWater() {
-  if (!autoEnabled || faultLocked || pumpOn || !soilSensorOk) return;
+  if (!autoEnabled || faultLocked || pumpOn || !anySoilOk()) return;
+  if (timedShotsLeft > 0) return;   // a timed watering is in progress
 
-  if (soilPct < SOIL_START_PCT) needsWater = true;
-  if (soilPct >= SOIL_STOP_PCT) {
+  int soil = driestPct();
+  if (soil < SOIL_START_PCT) needsWater = true;
+  if (soil >= SOIL_STOP_PCT) {
     if (needsWater && shotsThisCycle > 0) {
-      queueEvent("watering_done", true, "Watering done. Soil %d%% after %d shot(s).",
-                 soilPct, shotsThisCycle);
+      queueEvent("watering_done", true, "Watering done (%s) after %d shot(s).",
+                 soilText(), shotsThisCycle);
     }
     needsWater = false;
     shotsThisCycle = 0;
@@ -273,9 +328,79 @@ void autoWater() {
   }
   shotsThisCycle++;
   if (startShot("auto")) {
-    queueEvent("auto_shot", false, "Auto watering: shot %d of %d (soil %d%%).",
-               shotsThisCycle, MAX_SHOTS, soilPct);
+    queueEvent("auto_shot", false, "Auto watering: shot %d of %d (%s).",
+               shotsThisCycle, MAX_SHOTS, soilText());
   }
+}
+
+// ------------------------------------------------------------------
+// Timed watering: runs on top of the dry-soil watering above.
+bool timerActive() {
+  return autoEnabled && !faultLocked && scheduleHours > 0 && scheduleKnown;
+}
+
+// Seconds until the next timed watering (0 = due now).
+long timedDueInS() {
+  long ms = (long)(scheduleDueAt - millis());
+  return ms > 0 ? ms / 1000 : 0;
+}
+
+void markTimedRun() {
+  timedRanSinceBoot = true;
+  lastTimedAt = millis();
+  scheduleDueAt = millis() + (unsigned long)scheduleHours * 3600000UL;  // until the server confirms
+  stateChanged = true;
+}
+
+void timedWater() {
+  if (!timerActive()) {
+    timedShotsLeft = 0;
+    return;
+  }
+
+  // Continue a timed watering that has already started.
+  if (timedShotsLeft > 0) {
+    if (pumpOn || millis() - lastShotEndedAt < TIMED_GAP_MS) return;
+    if (!waterOk) {
+      timedShotsLeft = 0;   // low-water event already raised
+      return;
+    }
+    if (anySoilOk() && driestPct() >= SOIL_STOP_PCT) {
+      Serial.printf("Timed watering: %s, stopping early\n", soilText());
+      timedShotsLeft = 0;
+      return;
+    }
+    if (startShot("timed")) timedShotsLeft--;
+    return;
+  }
+
+  // Is the next one due?
+  if (timedDueInS() > 0) return;
+  unsigned long intervalMs = (unsigned long)scheduleHours * 3600000UL;
+  if (timedRanSinceBoot && millis() - lastTimedAt < intervalMs - 60000UL) return;
+  if (pumpOn || needsWater) return;   // let the dry-soil cycle finish first
+
+  if (!anySoilOk()) {
+    markTimedRun();
+    queueEvent("timed_skip", false, "Timed watering skipped: the soil sensor readings look wrong.");
+    return;
+  }
+  if (driestPct() >= SOIL_STOP_PCT) {
+    markTimedRun();
+    queueEvent("timed_skip", false, "Timed watering skipped: soil is already moist (%s).", soilText());
+    return;
+  }
+  if (!waterOk) {
+    markTimedRun();
+    queueEvent("timed_skip", true, "Timed watering skipped: the tank is low. Refill it.");
+    return;
+  }
+
+  markTimedRun();
+  timedShotsLeft = scheduleShots;
+  queueEvent("timed_water", false, "Timed watering: %d shot(s) of %lu s (%s).",
+             scheduleShots, PUMP_SHOT_MS / 1000, soilText());
+  if (startShot("timed")) timedShotsLeft--;
 }
 
 void clearFault(const char *how) {
@@ -314,10 +439,19 @@ void printStatus() {
   Serial.printf("> soil %d%% (raw %d)%s | tank %s (raw %d) | T=%.1fC RH=%.1f%%\n",
                 soilPct, soilRaw, soilSensorOk ? "" : " SENSOR?", waterOk ? "OK" : "LOW", waterRaw,
                 tempC, humidity);
+  if (SOIL2_ENABLED) {
+    Serial.printf("> soil 2 %d%% (raw %d)%s\n", soil2Pct, soil2Raw, soil2SensorOk ? "" : " SENSOR?");
+  }
   Serial.printf("> pump %s | auto %s | fault %s | shots this cycle %d/%d | wifi %s | supabase %s\n",
                 pumpOn ? "ON" : "off", autoEnabled ? "on" : "off", faultLocked ? "YES" : "no",
                 shotsThisCycle, MAX_SHOTS, WiFi.status() == WL_CONNECTED ? "connected" : "not connected",
                 supabaseConfigured() ? "set up" : "not set up");
+  if (scheduleHours > 0) {
+    Serial.printf("> timer every %d h, %d shot(s) | next in %ld min%s\n", scheduleHours, scheduleShots,
+                  timedDueInS() / 60, timerActive() ? "" : " (paused: auto off or fault)");
+  } else {
+    Serial.println("> timer off");
+  }
 }
 
 void handleSerialCommands() {
@@ -364,6 +498,27 @@ void applySettings(JsonVariantConst s) {
   double waterNowAge = s["water_now_age_s"] | 1e9;
   const char *clearFaultAt = s["clear_fault_at"] | "";
 
+  // Timer settings.
+  int newHours = constrain((int)(s["schedule_hours"] | 0), 0, 168);
+  int newShots = constrain((int)(s["schedule_shots"] | 1), 1, MAX_SHOTS);
+  if (newHours != scheduleHours || newShots != scheduleShots) {
+    Serial.printf("Timed watering: %s, %d shot(s)\n",
+                  newHours ? (String("every ") + newHours + " h").c_str() : "off", newShots);
+    if (newHours != scheduleHours) timedRanSinceBoot = false;   // new interval = fresh countdown
+    scheduleHours = newHours;
+    scheduleShots = newShots;
+  }
+  if (scheduleHours > 0 && !s["schedule_due_s"].isNull()) {
+    double dueS = s["schedule_due_s"].as<double>();
+    // Don't let a heartbeat sent before our timed_water event arrived pull the
+    // due time back to "now"; markTimedRun() already pushed it forward.
+    unsigned long serverDue = millis() + (unsigned long)(dueS > 0 ? dueS * 1000 : 0);
+    if (!timedRanSinceBoot || dueS > 0) scheduleDueAt = serverDue;
+    scheduleKnown = true;
+  } else if (scheduleHours == 0) {
+    scheduleKnown = false;
+  }
+
   if (newAuto != autoEnabled) {
     autoEnabled = newAuto;
     stateChanged = true;
@@ -406,6 +561,13 @@ void fillStatus(JsonObject o) {
   if (isnan(humidity)) o["humidity"] = nullptr; else o["humidity"] = roundf(humidity * 10) / 10.0f;
   o["soil_pct"]     = soilPct;
   o["soil_raw"]     = soilRaw;
+  if (SOIL2_ENABLED) {
+    o["soil2_pct"] = soil2Pct;
+    o["soil2_raw"] = soil2Raw;
+  } else {
+    o["soil2_pct"] = nullptr;
+    o["soil2_raw"] = nullptr;
+  }
   o["water_ok"]     = waterOk;
   o["water_raw"]    = waterRaw;
   o["pump_on"]      = pumpOn;
@@ -503,6 +665,8 @@ bool doHeartbeat() {
   s["rssi"] = WiFi.RSSI();
   s["uptime_s"] = millis() / 1000;
   s["fw"] = FW_VERSION;
+  if (timerActive()) s["next_water_in_s"] = timedDueInS();
+  else s["next_water_in_s"] = nullptr;
   String body;
   serializeJson(doc, body);
 
@@ -607,7 +771,7 @@ void setup() {
   delay(2000);                       // let the DHT22 settle before the first read
   readSensors();
   lastReadAt = millis();
-  queueEvent("boot", true, "Online. Soil %d%%, tank %s.", soilPct, waterOk ? "OK" : "LOW");
+  queueEvent("boot", true, "Online. %s, tank %s.", soilText(), waterOk ? "OK" : "LOW");
   printHelp();
 }
 
@@ -621,6 +785,7 @@ void loop() {
     lastReadAt = now;
     readSensors();
     autoWater();
+    timedWater();
   }
 
   handleSerialCommands();

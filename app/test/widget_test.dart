@@ -88,6 +88,7 @@ void main() {
       'boot', 'low_water', 'refilled', 'watering_done', 'auto_shot',
       'manual_shot', 'manual_blocked', 'manual_ignored', 'fault',
       'fault_cleared', 'auto_on', 'auto_off', 'sensor_fault', 'sensor_ok',
+      'timed_water', 'timed_skip',
     ];
     for (final t in types) {
       expect(EventStyle.of(t).label, isNot(t.replaceAll('_', ' ')), reason: t);

@@ -28,6 +28,8 @@ class EventStyle {
     'auto_off': EventStyle('Auto watering off', Icons.pause_circle_outline, EventTone.neutral),
     'sensor_fault': EventStyle('Soil sensor problem', Icons.sensors_off, EventTone.bad),
     'sensor_ok': EventStyle('Soil sensor OK', Icons.sensors, EventTone.good),
+    'timed_water': EventStyle('Timed watering', Icons.schedule, EventTone.info),
+    'timed_skip': EventStyle('Timed watering skipped', Icons.event_busy, EventTone.neutral),
   };
 
   Color color(ColorScheme c) => switch (tone) {

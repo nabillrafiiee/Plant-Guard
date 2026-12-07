@@ -47,6 +47,16 @@ create table if not exists public.device_settings (
 alter table public.device_settings
   add column if not exists clear_fault_at timestamptz;
 
+-- Timed watering: every schedule_hours hours (0 = off), give schedule_shots
+-- shots, unless the soil is already moist. schedule_set_at = when the interval
+-- was last changed; the countdown starts from there.
+alter table public.device_settings
+  add column if not exists schedule_hours  smallint    not null default 0
+    check (schedule_hours between 0 and 168),
+  add column if not exists schedule_shots  smallint    not null default 1
+    check (schedule_shots between 1 and 8),
+  add column if not exists schedule_set_at timestamptz not null default now();
+
 insert into public.device_settings (device_id)
 values ('plant-guard-1')
 on conflict (device_id) do nothing;
@@ -65,6 +75,9 @@ begin
   end if;
   if new.clear_fault_at is distinct from old.clear_fault_at and new.clear_fault_at is not null then
     new.clear_fault_at := now();
+  end if;
+  if new.schedule_hours is distinct from old.schedule_hours then
+    new.schedule_set_at := now();
   end if;
   return new;
 end;
@@ -94,6 +107,10 @@ create table if not exists public.device_status (
   fw            text
 );
 
+-- Seconds until the next timed watering, as the device sees it (null = timer off).
+alter table public.device_status
+  add column if not exists next_water_in_s integer;
+
 -- 2. heartbeat(): the ESP32's single call every 5 s -----------------------
 -- Saves the live status and returns the settings in one HTTPS request.
 -- Runs as the table owner, so the device needs no direct access to
@@ -107,15 +124,31 @@ set search_path = ''
 as $$
 declare
   s public.device_settings%rowtype;
+  last_timed timestamptz;
+  due_s double precision;
 begin
   select * into s from public.device_settings where device_id = p_device_id;
   if not found then
     return null;
   end if;
 
+  -- Next timed watering = last run (or the moment the interval was set) + interval.
+  -- Kept here so an ESP32 restart doesn't restart the countdown.
+  if s.schedule_hours > 0 then
+    select max(e.created_at) into last_timed
+    from public.events e
+    where e.device_id = p_device_id
+      and e.type in ('timed_water', 'timed_skip')
+      and e.created_at >= s.schedule_set_at;
+    due_s := extract(epoch from
+      coalesce(last_timed, s.schedule_set_at)
+      + make_interval(hours => s.schedule_hours) - now());
+  end if;
+
   insert into public.device_status as d (
     device_id, updated_at, temp_c, humidity, soil_pct, soil_raw,
-    water_ok, water_raw, pump_on, auto_enabled, fault, rssi, uptime_s, fw
+    water_ok, water_raw, pump_on, auto_enabled, fault, rssi, uptime_s, fw,
+    next_water_in_s
   ) values (
     p_device_id,
     now(),
@@ -130,7 +163,8 @@ begin
     (p_status->>'fault')::boolean,
     round((p_status->>'rssi')::numeric)::smallint,
     round((p_status->>'uptime_s')::numeric)::integer,
-    left(p_status->>'fw', 32)
+    left(p_status->>'fw', 32),
+    round((p_status->>'next_water_in_s')::numeric)::integer
   )
   on conflict (device_id) do update set
     updated_at   = excluded.updated_at,
@@ -145,13 +179,17 @@ begin
     fault        = excluded.fault,
     rssi         = excluded.rssi,
     uptime_s     = excluded.uptime_s,
-    fw           = excluded.fw;
+    fw           = excluded.fw,
+    next_water_in_s = excluded.next_water_in_s;
 
   return jsonb_build_object(
     'auto_enabled',    s.auto_enabled,
     'water_now_at',    s.water_now_at,
     'water_now_age_s', extract(epoch from now() - s.water_now_at),
-    'clear_fault_at',  s.clear_fault_at
+    'clear_fault_at',  s.clear_fault_at,
+    'schedule_hours',  s.schedule_hours,
+    'schedule_shots',  s.schedule_shots,
+    'schedule_due_s',  due_s
   );
 end;
 $$;

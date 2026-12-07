@@ -1,6 +1,6 @@
-import 'dart:math' as math;
-
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
 
@@ -9,138 +9,228 @@ import '../../data/models.dart';
 import '../../providers.dart';
 import '../../ui/event_style.dart';
 import '../../ui/format.dart';
+import '../../ui/motion.dart';
 import '../../ui/widgets.dart';
+import 'plant_buddy.dart';
 
 // ---------------------------------------------------------------------------
-// Soil moisture: big gauge with the start / stop thresholds marked.
+// Hero: the plant character, how it feels and why, and the moisture meter.
 
-class SoilCard extends StatelessWidget {
-  const SoilCard({super.key, required this.status});
+class PlantHeroCard extends ConsumerStatefulWidget {
+  const PlantHeroCard({super.key, required this.status, required this.online});
 
   final DeviceStatus? status;
+  final bool online;
+
+  @override
+  ConsumerState<PlantHeroCard> createState() => _PlantHeroCardState();
+}
+
+class _PlantHeroCardState extends ConsumerState<PlantHeroCard> {
+  /// Debug builds only: long-press the plant to preview each mood.
+  PlantMood? _preview;
+
+  void _cyclePreview() {
+    if (!kDebugMode) return;
+    HapticFeedback.mediumImpact();
+    setState(() {
+      const order = PlantMood.values;
+      _preview = _preview == null
+          ? order.first
+          : (_preview!.index + 1 < order.length ? order[_preview!.index + 1] : null);
+    });
+  }
+
+  static Color _tint(PlantMood m, bool dark) => switch ((m, dark)) {
+        (PlantMood.happy, false) => const Color(0xFFE4EEDB),
+        (PlantMood.okay, false) => const Color(0xFFECEEDD),
+        (PlantMood.thirsty, false) => const Color(0xFFF5E5D3),
+        (PlantMood.asleep, false) => const Color(0xFFE7E7E1),
+        (PlantMood.happy, true) => const Color(0xFF1E2D21),
+        (PlantMood.okay, true) => const Color(0xFF242A20),
+        (PlantMood.thirsty, true) => const Color(0xFF33261C),
+        (PlantMood.asleep, true) => const Color(0xFF212421),
+      };
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final text = theme.textTheme;
+    final c = theme.colorScheme;
+    final s = widget.status;
+    final mood = _preview ?? moodFor(s, online: widget.online);
+    final words = moodText(mood, s, online: widget.online);
+    final watering = ref.watch(commandProvider) == Command.waterNow || (s?.pumpOn ?? false);
+
+    return AnimatedContainer(
+      duration: Motion.slow,
+      curve: Motion.curve,
+      decoration: BoxDecoration(
+        color: _tint(mood, theme.brightness == Brightness.dark),
+        borderRadius: BorderRadius.circular(28),
+      ),
+      padding: const EdgeInsets.fromLTRB(20, 20, 20, 22),
+      child: Column(
+        children: [
+          PlantBuddy(
+            mood: mood,
+            watering: watering,
+            size: 190,
+            onLongPress: kDebugMode ? _cyclePreview : null,
+          ),
+          const SizedBox(height: 8),
+          AnimatedSwitcher(
+            duration: Motion.medium,
+            transitionBuilder: (child, a) => FadeTransition(
+              opacity: a,
+              child: SlideTransition(
+                position: Tween(begin: const Offset(0, 0.25), end: Offset.zero).animate(a),
+                child: child,
+              ),
+            ),
+            child: Column(
+              key: ValueKey('${mood.name}-${words.reason}'),
+              children: [
+                Text(words.title, style: text.headlineSmall, textAlign: TextAlign.center),
+                const SizedBox(height: 4),
+                Text(
+                  words.reason,
+                  style: text.bodyMedium?.copyWith(color: c.onSurfaceVariant),
+                  textAlign: TextAlign.center,
+                ),
+              ],
+            ),
+          ),
+          if (_preview != null) ...[
+            const SizedBox(height: 6),
+            Text('Preview: ${_preview!.name} (long-press to change)',
+                style: text.labelSmall?.copyWith(color: c.onSurfaceVariant)),
+          ],
+          const SizedBox(height: 20),
+          MoistureMeter(
+            pct: _preview == null ? s?.soilPct : _previewPct(_preview!),
+          ),
+        ],
+      ),
+    );
+  }
+
+  static int? _previewPct(PlantMood m) => switch (m) {
+        PlantMood.happy => 52,
+        PlantMood.okay => 40,
+        PlantMood.thirsty => 22,
+        PlantMood.asleep => null,
+      };
+}
+
+/// Horizontal soil-moisture bar with the "just right" band between the
+/// watering start and stop thresholds.
+class MoistureMeter extends StatelessWidget {
+  const MoistureMeter({super.key, required this.pct});
+
+  final int? pct;
 
   @override
   Widget build(BuildContext context) {
     final c = Theme.of(context).colorScheme;
     final text = Theme.of(context).textTheme;
-    final pct = status?.soilPct;
-
-    final (label, color) = switch (pct) {
+    final p = pct;
+    final (label, color) = switch (p) {
       null => ('No reading', c.outline),
-      < DeviceRules.soilStartPct => ('Dry', const Color(0xFFE0892B)),
-      < DeviceRules.soilStopPct => ('OK', c.primary),
-      _ => ('Moist', const Color(0xFF2F80ED)),
+      < DeviceRules.soilStartPct => ('Dry', c.tertiary),
+      < DeviceRules.soilStopPct => ('Just right', c.primary),
+      _ => ('Moist', const Color(0xFF3D7FB0)),
     };
 
-    return Card(
-      child: Padding(
-        padding: const EdgeInsets.all(20),
-        child: Column(
-          children: [
-            Row(
-              children: [
-                Icon(Icons.grass, color: c.primary),
-                const SizedBox(width: 8),
-                Text('Soil moisture', style: text.titleMedium),
-              ],
-            ),
-            const SizedBox(height: 12),
-            Semantics(
-              label: pct == null ? 'Soil moisture unknown' : 'Soil moisture $pct percent, $label',
-              child: SizedBox.square(
-                dimension: 190,
-                child: TweenAnimationBuilder<double>(
-                  tween: Tween(end: (pct ?? 0) / 100),
-                  duration: const Duration(milliseconds: 700),
-                  curve: Curves.easeOutCubic,
-                  builder: (context, value, _) => CustomPaint(
-                    painter: _GaugePainter(
-                      value: value,
-                      color: color,
-                      track: c.surfaceContainerHighest,
-                      tick: c.onSurfaceVariant,
-                    ),
-                    child: Center(
-                      child: Column(
-                        mainAxisSize: MainAxisSize.min,
-                        children: [
-                          Text(
-                            pct == null ? '--' : '$pct%',
-                            style: text.displaySmall?.copyWith(fontWeight: FontWeight.w600),
-                          ),
-                          Text(label, style: text.titleSmall?.copyWith(color: color)),
-                        ],
+    return Semantics(
+      label: p == null ? 'Soil moisture unknown' : 'Soil moisture $p percent, $label',
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Row(
+            crossAxisAlignment: CrossAxisAlignment.baseline,
+            textBaseline: TextBaseline.alphabetic,
+            children: [
+              Text('Soil moisture', style: text.titleSmall),
+              const Spacer(),
+              AnimatedDefaultTextStyle(
+                duration: Motion.medium,
+                style: text.titleSmall!.copyWith(color: color, fontWeight: FontWeight.w700),
+                child: Text(label),
+              ),
+              const SizedBox(width: 10),
+              p == null
+                  ? Text('--', style: text.headlineSmall)
+                  : AnimatedNumber(value: p.toDouble(), suffix: '%', style: text.headlineSmall),
+            ],
+          ),
+          const SizedBox(height: 10),
+          LayoutBuilder(builder: (context, box) {
+            final w = box.maxWidth;
+            const h = 12.0;
+            double x(num pct) => w * pct / 100;
+            return SizedBox(
+              height: 22,
+              child: Stack(
+                clipBehavior: Clip.none,
+                children: [
+                  // Track.
+                  Positioned(
+                    left: 0,
+                    right: 0,
+                    top: 5,
+                    child: Container(
+                      height: h,
+                      decoration: BoxDecoration(
+                        color: c.onSurface.withValues(alpha: 0.08),
+                        borderRadius: BorderRadius.circular(h),
                       ),
                     ),
                   ),
-                ),
+                  // "Just right" band.
+                  Positioned(
+                    left: x(DeviceRules.soilStartPct),
+                    width: x(DeviceRules.soilStopPct - DeviceRules.soilStartPct),
+                    top: 5,
+                    height: h,
+                    child: Container(color: c.primary.withValues(alpha: 0.14)),
+                  ),
+                  // Fill.
+                  Positioned(
+                    left: 0,
+                    top: 5,
+                    child: TweenAnimationBuilder<double>(
+                      tween: Tween(end: (p ?? 0).clamp(0, 100).toDouble()),
+                      duration: Motion.slow,
+                      curve: Motion.curve,
+                      builder: (context, v, _) => AnimatedContainer(
+                        duration: Motion.medium,
+                        width: x(v),
+                        height: h,
+                        decoration: BoxDecoration(
+                          color: color,
+                          borderRadius: BorderRadius.circular(h),
+                        ),
+                      ),
+                    ),
+                  ),
+                ],
               ),
-            ),
-            const SizedBox(height: 4),
-            Text(
-              'Waters below ${DeviceRules.soilStartPct}% · stops at ${DeviceRules.soilStopPct}%',
-              style: text.bodySmall?.copyWith(color: c.onSurfaceVariant),
-              textAlign: TextAlign.center,
-            ),
-          ],
-        ),
+            );
+          }),
+          const SizedBox(height: 4),
+          Text(
+            'Waters below ${DeviceRules.soilStartPct}%, stops at ${DeviceRules.soilStopPct}%',
+            style: text.bodySmall?.copyWith(color: c.onSurfaceVariant),
+          ),
+        ],
       ),
     );
   }
 }
 
-class _GaugePainter extends CustomPainter {
-  _GaugePainter({
-    required this.value,
-    required this.color,
-    required this.track,
-    required this.tick,
-  });
-
-  final double value; // 0..1
-  final Color color;
-  final Color track;
-  final Color tick;
-
-  static const _start = math.pi * 0.75; // 135°
-  static const _sweep = math.pi * 1.5; // 270°
-
-  @override
-  void paint(Canvas canvas, Size size) {
-    const stroke = 16.0;
-    final rect = Offset.zero & size;
-    final arcRect = rect.deflate(stroke / 2 + 6);
-    final paint = Paint()
-      ..style = PaintingStyle.stroke
-      ..strokeWidth = stroke
-      ..strokeCap = StrokeCap.round;
-
-    canvas.drawArc(arcRect, _start, _sweep, false, paint..color = track);
-    if (value > 0) {
-      canvas.drawArc(arcRect, _start, _sweep * value.clamp(0, 1), false, paint..color = color);
-    }
-
-    // Threshold ticks just outside the arc.
-    final center = rect.center;
-    final r = arcRect.width / 2;
-    final tickPaint = Paint()
-      ..color = tick
-      ..strokeWidth = 2
-      ..strokeCap = StrokeCap.round;
-    for (final pct in [DeviceRules.soilStartPct, DeviceRules.soilStopPct]) {
-      final a = _start + _sweep * pct / 100;
-      final dir = Offset(math.cos(a), math.sin(a));
-      canvas.drawLine(center + dir * (r + stroke / 2 + 1), center + dir * (r + stroke / 2 + 6), tickPaint);
-    }
-  }
-
-  @override
-  bool shouldRepaint(_GaugePainter old) =>
-      old.value != value || old.color != color || old.track != track;
-}
-
 // ---------------------------------------------------------------------------
-// Small tiles: tank, temperature, humidity, last watered.
+// Small tiles: tank, temperature, humidity, last watered. Tap to drill in.
 
 class StatsGrid extends ConsumerWidget {
   const StatsGrid({super.key, required this.status});
@@ -159,30 +249,37 @@ class StatsGrid extends ConsumerWidget {
       _StatTile(
         icon: s?.waterOk == false ? Icons.water_drop_outlined : Icons.water_drop,
         label: 'Tank',
-        value: switch (s?.waterOk) { true => 'OK', false => 'LOW', null => '--' },
-        color: s?.waterOk == false ? c.error : const Color(0xFF2F80ED),
+        value: switch (s?.waterOk) { true => 'Full', false => 'Low', null => '--' },
+        color: s?.waterOk == false ? c.error : const Color(0xFF3D7FB0),
+        onTap: () => context.go('/events'),
       ),
       _StatTile(
         icon: Icons.thermostat,
         label: 'Temperature',
-        value: s?.tempC == null ? '--' : '${s!.tempC!.toStringAsFixed(1)} °C',
-        color: const Color(0xFFE0892B),
+        number: s?.tempC,
+        decimals: 1,
+        suffix: ' °C',
+        color: c.tertiary,
+        onTap: () => context.go('/history'),
       ),
       _StatTile(
         icon: Icons.cloud_outlined,
         label: 'Humidity',
-        value: s?.humidity == null ? '--' : '${s!.humidity!.round()} %',
-        color: c.secondary,
+        number: s?.humidity,
+        suffix: ' %',
+        color: const Color(0xFF5E8C7E),
+        onTap: () => context.go('/history'),
       ),
       _StatTile(
         icon: Icons.shower_outlined,
         label: 'Last watered',
         value: watering
-            ? 'Watering…'
+            ? 'Now'
             : lastShot == null
                 ? '--'
                 : timeAgo(lastShot.createdAt),
         color: c.primary,
+        onTap: () => context.go('/events'),
       ),
     ];
 
@@ -203,40 +300,71 @@ class _StatTile extends StatelessWidget {
   const _StatTile({
     required this.icon,
     required this.label,
-    required this.value,
     required this.color,
+    this.value,
+    this.number,
+    this.decimals = 0,
+    this.suffix = '',
+    this.onTap,
   });
 
   final IconData icon;
   final String label;
-  final String value;
   final Color color;
+  final String? value;
+  final double? number;
+  final int decimals;
+  final String suffix;
+  final VoidCallback? onTap;
 
   @override
   Widget build(BuildContext context) {
     final text = Theme.of(context).textTheme;
     final c = Theme.of(context).colorScheme;
-    return Card(
-      child: Padding(
-        padding: const EdgeInsets.all(16),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Icon(icon, color: color),
-            const SizedBox(height: 12),
-            Text(label, style: text.bodySmall?.copyWith(color: c.onSurfaceVariant)),
-            const SizedBox(height: 2),
-            AnimatedSwitcher(
-              duration: const Duration(milliseconds: 250),
-              child: Text(
-                value,
-                key: ValueKey(value),
-                style: text.titleLarge?.copyWith(fontWeight: FontWeight.w600),
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
-              ),
+    final valueStyle = text.titleLarge?.copyWith(fontWeight: FontWeight.w700);
+    final Widget valueText = value != null
+        ? AnimatedSwitcher(
+            duration: Motion.medium,
+            child: Text(
+              value!,
+              key: ValueKey(value),
+              style: valueStyle,
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
             ),
-          ],
+          )
+        : number == null
+            ? Text('--', style: valueStyle)
+            : AnimatedNumber(value: number!, decimals: decimals, suffix: suffix, style: valueStyle);
+
+    return Pressable(
+      onTap: onTap,
+      child: Card(
+        child: Padding(
+          padding: const EdgeInsets.fromLTRB(14, 14, 14, 16),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Row(
+                children: [
+                  Container(
+                    padding: const EdgeInsets.all(7),
+                    decoration: BoxDecoration(
+                      color: color.withValues(alpha: 0.13),
+                      borderRadius: BorderRadius.circular(10),
+                    ),
+                    child: Icon(icon, color: color, size: 20),
+                  ),
+                  const Spacer(),
+                  Icon(Icons.chevron_right, size: 18, color: c.onSurfaceVariant.withValues(alpha: 0.6)),
+                ],
+              ),
+              const SizedBox(height: 12),
+              Text(label, style: text.bodySmall?.copyWith(color: c.onSurfaceVariant)),
+              const SizedBox(height: 2),
+              valueText,
+            ],
+          ),
         ),
       ),
     );
@@ -271,6 +399,7 @@ class _ControlsCardState extends ConsumerState<ControlsCard> {
   }
 
   Future<void> _waterNow() async {
+    HapticFeedback.mediumImpact();
     final result = await ref.read(commandProvider.notifier).waterNow();
     if (mounted) showResult(context, ok: result.ok, message: result.message);
   }
@@ -344,22 +473,36 @@ class _ControlsCardState extends ConsumerState<ControlsCard> {
               subtitle: Text(autoHint),
               secondary: const Icon(Icons.autorenew),
             ),
-            const SizedBox(height: 8),
+            TimerSection(status: status, autoOn: autoOn),
+            const Divider(height: 28, indent: 16, endIndent: 16),
             Padding(
               padding: const EdgeInsets.symmetric(horizontal: 12),
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.stretch,
                 children: [
-                  FilledButton.icon(
-                    onPressed: waterBlockedReason == null && running == null ? _waterNow : null,
-                    style: FilledButton.styleFrom(minimumSize: const Size.fromHeight(52)),
-                    icon: watering
-                        ? const SizedBox.square(
-                            dimension: 20,
-                            child: CircularProgressIndicator.adaptive(strokeWidth: 2.5),
-                          )
-                        : const Icon(Icons.shower_outlined),
-                    label: Text(watering ? 'Waiting for the device…' : 'Water now'),
+                  PressScale(
+                    enabled: waterBlockedReason == null && running == null,
+                    child: FilledButton.icon(
+                      onPressed: waterBlockedReason == null && running == null ? _waterNow : null,
+                      style: FilledButton.styleFrom(minimumSize: const Size.fromHeight(56)),
+                      icon: AnimatedSwitcher(
+                        duration: Motion.medium,
+                        child: watering
+                            ? const SizedBox.square(
+                                key: ValueKey('busy'),
+                                dimension: 20,
+                                child: CircularProgressIndicator(strokeWidth: 2.5, color: Colors.white),
+                              )
+                            : const Icon(Icons.water_drop, key: ValueKey('idle')),
+                      ),
+                      label: AnimatedSwitcher(
+                        duration: Motion.medium,
+                        child: Text(
+                          watering ? 'Watering… waiting for the device' : 'Water now',
+                          key: ValueKey(watering),
+                        ),
+                      ),
+                    ),
                   ),
                   const SizedBox(height: 6),
                   Text(
@@ -486,6 +629,199 @@ class EventTile extends StatelessWidget {
       trailing: Text(
         showDay ? dayAndTime(event.createdAt) : timeAgo(event.createdAt),
         style: Theme.of(context).textTheme.bodySmall?.copyWith(color: c.onSurfaceVariant),
+      ),
+    );
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Timed watering: interval chips + shots stepper + "next in" countdown.
+
+class TimerSection extends ConsumerStatefulWidget {
+  const TimerSection({super.key, required this.status, required this.autoOn});
+
+  final DeviceStatus? status;
+  final bool autoOn;
+
+  static const intervals = [0, 2, 4, 6, 8, 12, 24, 48];
+
+  @override
+  ConsumerState<TimerSection> createState() => _TimerSectionState();
+}
+
+class _TimerSectionState extends ConsumerState<TimerSection> {
+  // Shown straight away while saving, cleared when the saved row matches.
+  int? _hours;
+  int? _shots;
+
+  Future<void> _save({int? hours, int? shots}) async {
+    final saved = ref.read(deviceSettingsProvider).value;
+    final h = hours ?? _hours ?? saved?.scheduleHours ?? 0;
+    final s = shots ?? _shots ?? saved?.scheduleShots ?? 1;
+    HapticFeedback.selectionClick();
+    setState(() {
+      _hours = h;
+      _shots = s;
+    });
+    try {
+      await ref.read(repositoryProvider).setSchedule(hours: h, shots: s);
+    } catch (e) {
+      if (!mounted) return;
+      setState(() {
+        _hours = null;
+        _shots = null;
+      });
+      showResult(context, ok: false, message: "Couldn't save the timer: $e");
+    }
+  }
+
+  String _nextText(int hours, DateTime now) {
+    final s = widget.status;
+    if (!widget.autoOn) return 'Paused while Auto watering is off.';
+    if (s?.fault ?? false) return 'Paused until the fault is reset.';
+    final left = s?.nextWaterInS;
+    if (s == null || left == null) return 'Waiting for the device to pick it up…';
+    final remaining = left - now.difference(s.updatedAt).inSeconds;
+    if (remaining <= 60) return 'Next watering: any moment now';
+    return 'Next watering in ${duration(remaining)}';
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final c = Theme.of(context).colorScheme;
+    final text = Theme.of(context).textTheme;
+    final settings = ref.watch(deviceSettingsProvider).value;
+    final now = ref.watch(clockProvider).value ?? DateTime.now();
+
+    ref.listen(deviceSettingsProvider, (_, next) {
+      final v = next.value;
+      if (v == null) return;
+      if (v.scheduleHours == _hours && v.scheduleShots == _shots) {
+        setState(() {
+          _hours = null;
+          _shots = null;
+        });
+      }
+    });
+
+    final hours = _hours ?? settings?.scheduleHours ?? 0;
+    final shots = _shots ?? settings?.scheduleShots ?? 1;
+    final enabled = settings != null;
+    final saving = _hours != null;
+
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(16, 4, 16, 4),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Row(
+            children: [
+              Icon(Icons.schedule, color: c.onSurfaceVariant),
+              const SizedBox(width: 16),
+              Expanded(child: Text('Water on a timer', style: text.bodyLarge)),
+              if (saving)
+                const SizedBox.square(
+                  dimension: 14,
+                  child: CircularProgressIndicator(strokeWidth: 2),
+                ),
+            ],
+          ),
+          const SizedBox(height: 10),
+          SingleChildScrollView(
+            scrollDirection: Axis.horizontal,
+            child: Row(
+              children: [
+                for (final h in TimerSection.intervals) ...[
+                  ChoiceChip(
+                    label: Text(h == 0 ? 'Off' : 'Every $h h'),
+                    selected: hours == h,
+                    showCheckmark: false,
+                    onSelected: enabled ? (_) => _save(hours: h) : null,
+                  ),
+                  const SizedBox(width: 8),
+                ],
+              ],
+            ),
+          ),
+          AnimatedSize(
+            duration: Motion.medium,
+            curve: Motion.curve,
+            alignment: Alignment.topCenter,
+            child: hours == 0
+                ? const SizedBox(width: double.infinity)
+                : Padding(
+                    padding: const EdgeInsets.only(top: 12),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.stretch,
+                      children: [
+                        Row(
+                          children: [
+                            Expanded(
+                              child: Column(
+                                crossAxisAlignment: CrossAxisAlignment.start,
+                                children: [
+                                  Text('Water each time', style: text.bodyMedium),
+                                  Text(
+                                    '${shots * DeviceRules.shotSeconds} s of pumping',
+                                    style: text.bodySmall?.copyWith(color: c.onSurfaceVariant),
+                                  ),
+                                ],
+                              ),
+                            ),
+                            IconButton.filledTonal(
+                              tooltip: 'Less water',
+                              onPressed: enabled && shots > 1 ? () => _save(shots: shots - 1) : null,
+                              icon: const Icon(Icons.remove),
+                            ),
+                            SizedBox(
+                              width: 72,
+                              child: AnimatedSwitcher(
+                                duration: Motion.fast,
+                                transitionBuilder: (child, a) =>
+                                    ScaleTransition(scale: a, child: child),
+                                child: Text(
+                                  shots == 1 ? '1 shot' : '$shots shots',
+                                  key: ValueKey(shots),
+                                  textAlign: TextAlign.center,
+                                  style: text.titleSmall,
+                                ),
+                              ),
+                            ),
+                            IconButton.filledTonal(
+                              tooltip: 'More water',
+                              onPressed: enabled && shots < DeviceRules.maxShots
+                                  ? () => _save(shots: shots + 1)
+                                  : null,
+                              icon: const Icon(Icons.add),
+                            ),
+                          ],
+                        ),
+                        const SizedBox(height: 10),
+                        Container(
+                          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+                          decoration: BoxDecoration(
+                            color: c.primary.withValues(alpha: 0.08),
+                            borderRadius: BorderRadius.circular(12),
+                          ),
+                          child: Row(
+                            children: [
+                              Icon(Icons.timer_outlined, size: 18, color: c.primary),
+                              const SizedBox(width: 8),
+                              Expanded(
+                                child: Text(
+                                  '${_nextText(hours, now)}\n'
+                                  'Skipped if the soil is already at ${DeviceRules.soilStopPct}% or more.',
+                                  style: text.bodySmall,
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+          ),
+        ],
       ),
     );
   }
