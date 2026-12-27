@@ -45,13 +45,13 @@ const int PIN_RELAY     = 27;  // relay IN
 const bool RELAY_ACTIVE_LOW = true;
 
 // ===== 3. Calibration =====
-const int SOIL_RAW_DRY  = 2440;  // capacitive sensor in air (measured)
-const int SOIL_RAW_WET  = 1060;  // capacitive sensor in water up to the line (measured)
+const int SOIL_RAW_DRY  = 2520;  // sensor 1 in air (measured 2026-12-07)
+const int SOIL_RAW_WET  = 1097;  // sensor 1 in water up to the white line (measured 2026-12-07: 1096-1097)
 // Pot 2. Every sensor reads a little differently: measure this one in air and
 // in water (type s in the Serial Monitor) and put its own numbers here.
 const bool SOIL2_ENABLED = true;   // false = no 2nd sensor plugged in
-const int SOIL2_RAW_DRY = 2440;
-const int SOIL2_RAW_WET = 1060;
+const int SOIL2_RAW_DRY = 2500;  // sensor 2 in air (measured 2026-12-07: 2499)
+const int SOIL2_RAW_WET = 1076;  // sensor 2 in water up to the white line (measured 2026-12-07: 1075-1078)
 const int WATER_OK_RAW  = 600;   // strip needs ~1 cm+ in water to count as OK (measured)
 const int WATER_HYST    = 100;   // must rise this much above WATER_OK_RAW to count as refilled
 

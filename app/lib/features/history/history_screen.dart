@@ -98,9 +98,10 @@ class _Charts extends StatelessWidget {
     }
 
     final shots = history.shots.map((e) => e.createdAt).toList();
+    final hasSoil2 = history.points.any((p) => p.soil2Pct != null);
     final cards = [
       _ChartCard(
-        title: 'Soil moisture',
+        title: hasSoil2 ? 'Soil moisture · pot 1' : 'Soil moisture',
         icon: Icons.grass,
         unit: '%',
         color: c.primary,
@@ -115,6 +116,20 @@ class _Charts extends StatelessWidget {
             ? null
             : 'Blue lines: pump shots (${shots.length} in the last ${range.label})',
       ),
+      if (hasSoil2)
+        _ChartCard(
+          title: 'Soil moisture · pot 2',
+          icon: Icons.grass,
+          unit: '%',
+          color: const Color(0xFF3D7FB0),
+          history: history,
+          range: range,
+          value: (p) => p.soil2Pct,
+          minY: 0,
+          maxY: 100,
+          thresholds: const [DeviceRules.soilStartPct, DeviceRules.soilStopPct],
+          shots: shots,
+        ),
       _ChartCard(
         title: 'Temperature',
         icon: Icons.thermostat,
@@ -138,20 +153,23 @@ class _Charts extends StatelessWidget {
     ];
 
     return LayoutBuilder(builder: (context, constraints) {
-      // Tablets: soil full width, temperature and humidity side by side.
+      // Tablets: soil full width (two pots side by side), then temperature
+      // and humidity side by side.
       if (constraints.maxWidth >= 720) {
-        return Column(
-          children: [
-            cards[0],
-            const SizedBox(height: 16),
-            Row(
+        Widget pair(Widget a, Widget b) => Row(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                Expanded(child: cards[1]),
+                Expanded(child: a),
                 const SizedBox(width: 16),
-                Expanded(child: cards[2]),
+                Expanded(child: b),
               ],
-            ),
+            );
+        final n = cards.length;
+        return Column(
+          children: [
+            if (hasSoil2) pair(cards[0], cards[1]) else cards[0],
+            const SizedBox(height: 16),
+            pair(cards[n - 2], cards[n - 1]),
           ],
         );
       }

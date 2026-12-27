@@ -111,6 +111,15 @@ create table if not exists public.device_status (
 alter table public.device_status
   add column if not exists next_water_in_s integer;
 
+-- Second soil sensor (pot 2, sharing the one pump). soil_pct/soil_raw stay pot 1.
+-- Null when the device has no second sensor.
+alter table public.readings
+  add column if not exists soil2_pct smallint,
+  add column if not exists soil2_raw smallint;
+alter table public.device_status
+  add column if not exists soil2_pct smallint,
+  add column if not exists soil2_raw smallint;
+
 -- 2. heartbeat(): the ESP32's single call every 5 s -----------------------
 -- Saves the live status and returns the settings in one HTTPS request.
 -- Runs as the table owner, so the device needs no direct access to
@@ -148,7 +157,7 @@ begin
   insert into public.device_status as d (
     device_id, updated_at, temp_c, humidity, soil_pct, soil_raw,
     water_ok, water_raw, pump_on, auto_enabled, fault, rssi, uptime_s, fw,
-    next_water_in_s
+    next_water_in_s, soil2_pct, soil2_raw
   ) values (
     p_device_id,
     now(),
@@ -164,7 +173,9 @@ begin
     round((p_status->>'rssi')::numeric)::smallint,
     round((p_status->>'uptime_s')::numeric)::integer,
     left(p_status->>'fw', 32),
-    round((p_status->>'next_water_in_s')::numeric)::integer
+    round((p_status->>'next_water_in_s')::numeric)::integer,
+    round((p_status->>'soil2_pct')::numeric)::smallint,
+    round((p_status->>'soil2_raw')::numeric)::smallint
   )
   on conflict (device_id) do update set
     updated_at   = excluded.updated_at,
@@ -180,7 +191,9 @@ begin
     rssi         = excluded.rssi,
     uptime_s     = excluded.uptime_s,
     fw           = excluded.fw,
-    next_water_in_s = excluded.next_water_in_s;
+    next_water_in_s = excluded.next_water_in_s,
+    soil2_pct    = excluded.soil2_pct,
+    soil2_raw    = excluded.soil2_raw;
 
   return jsonb_build_object(
     'auto_enabled',    s.auto_enabled,
@@ -200,6 +213,8 @@ grant execute on function public.heartbeat(text, jsonb) to anon;
 -- History for the app's charts, averaged into buckets on the server
 -- (24 h -> 5 min, 7 d -> 30 min, 30 d -> 2 h), so it never hits the
 -- 1000-row API limit. Runs as the caller, so Row Level Security applies.
+-- Dropped first because adding soil2_pct changes what it returns.
+drop function if exists public.readings_history(text, timestamptz, integer);
 create or replace function public.readings_history(
   p_device_id text,
   p_since timestamptz,
@@ -211,7 +226,8 @@ returns table (
   temp_c     real,
   humidity   real,
   water_low  boolean,
-  samples    integer
+  samples    integer,
+  soil2_pct  real
 )
 language sql
 stable
@@ -224,7 +240,8 @@ as $$
     avg(r.temp_c)::real,
     avg(r.humidity)::real,
     coalesce(bool_or(not r.water_ok), false),
-    count(*)::integer
+    count(*)::integer,
+    avg(r.soil2_pct)::real
   from public.readings r
   where r.device_id = p_device_id
     and r.created_at >= p_since

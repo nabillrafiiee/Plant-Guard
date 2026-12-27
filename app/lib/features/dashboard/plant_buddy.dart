@@ -15,8 +15,16 @@ enum PlantMood { happy, okay, thirsty, asleep }
 /// Soil this many points above the watering threshold counts as comfortably watered.
 const _comfortMargin = 10;
 
-PlantMood moodFor(DeviceStatus? s, {required bool online}) {
-  final soil = s?.soilPct;
+/// Soil reading for one plant: pot 1 or 2, or null for the driest pot.
+int? soilFor(DeviceStatus? s, int? pot) => switch (pot) {
+      1 => s?.soilPct,
+      2 => s?.soil2Pct,
+      _ => s?.driestSoilPct,
+    };
+
+/// [pot]: 1 or 2 for that plant on its own, null for the driest pot.
+PlantMood moodFor(DeviceStatus? s, {required bool online, int? pot}) {
+  final soil = soilFor(s, pot);
   if (s == null || soil == null) return PlantMood.asleep;
   if (soil < DeviceRules.soilStartPct) return PlantMood.thirsty;
   final hasIssue = !online || s.fault || s.waterOk == false;
@@ -25,7 +33,8 @@ PlantMood moodFor(DeviceStatus? s, {required bool online}) {
 }
 
 /// Plain-language headline and reason for each mood.
-({String title, String reason}) moodText(PlantMood mood, DeviceStatus? s, {required bool online}) {
+({String title, String reason}) moodText(PlantMood mood, DeviceStatus? s,
+    {required bool online, int? pot}) {
   switch (mood) {
     case PlantMood.asleep:
       return (
@@ -33,13 +42,14 @@ PlantMood moodFor(DeviceStatus? s, {required bool online}) {
         reason: 'No reading yet. Turn on the ESP32 and check its Wi‑Fi.',
       );
     case PlantMood.thirsty:
+      final soil = pot == null ? _drySoilName(s) : 'Soil is';
       return (
         title: "I'm thirsty",
         reason: s?.waterOk == false
-            ? "Soil is dry, and there's no water in the tank to give me."
+            ? "$soil dry, and there's no water in the tank to give me."
             : s?.autoEnabled == true
-                ? 'Soil is dry. Auto watering will kick in shortly.'
-                : 'Soil is dry. Tap Water now to give me a drink.',
+                ? '$soil dry. Auto watering will kick in shortly.'
+                : '$soil dry. Tap Water now to give me a drink.',
       );
     case PlantMood.okay:
       final String reason;
@@ -56,6 +66,18 @@ PlantMood moodFor(DeviceStatus? s, {required bool online}) {
     case PlantMood.happy:
       return (title: 'Feeling great', reason: 'Soil, water and sensors all look good.');
   }
+}
+
+/// "Soil is" with one pot; with two, names which pot(s) are dry.
+String _drySoilName(DeviceStatus? s) {
+  if (s == null || !s.hasSoil2) return 'Soil is';
+  bool dry(int? p) => p != null && p < DeviceRules.soilStartPct;
+  return switch ((dry(s.soilPct), dry(s.soil2Pct))) {
+    (true, true) => 'Both pots are',
+    (true, false) => 'Pot 1 is',
+    (false, true) => 'Pot 2 is',
+    _ => 'Soil is',
+  };
 }
 
 /// Every drawable feature of the tree. Moods are presets; the widget lerps
@@ -136,12 +158,17 @@ class PlantBuddy extends StatefulWidget {
     this.watering = false,
     this.size = 200,
     this.onLongPress,
+    this.poke = 0,
   });
 
   final PlantMood mood;
   final bool watering;
   final double size;
   final VoidCallback? onLongPress;
+
+  /// Change this number to make the plant do its little bounce (no haptic),
+  /// e.g. when it swipes into view.
+  final int poke;
 
   @override
   State<PlantBuddy> createState() => _PlantBuddyState();
@@ -183,6 +210,12 @@ class _PlantBuddyState extends State<PlantBuddy> with TickerProviderStateMixin {
   void _poke() {
     HapticFeedback.lightImpact();
     if (!_reduced) _bounce.forward(from: 0);
+  }
+
+  @override
+  void didUpdateWidget(PlantBuddy old) {
+    super.didUpdateWidget(old);
+    if (widget.poke != old.poke && !_reduced) _bounce.forward(from: 0);
   }
 
   @override

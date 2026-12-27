@@ -12,15 +12,39 @@ import '../../ui/format.dart';
 import '../../ui/motion.dart';
 import '../../ui/widgets.dart';
 import 'plant_buddy.dart';
+import 'plant_carousel.dart' show pageOffset;
 
 // ---------------------------------------------------------------------------
 // Hero: the plant character, how it feels and why, and the moisture meter.
+// With two soil sensors there is one card per plant.
 
 class PlantHeroCard extends ConsumerStatefulWidget {
-  const PlantHeroCard({super.key, required this.status, required this.online});
+  const PlantHeroCard({
+    super.key,
+    required this.status,
+    required this.online,
+    this.pot,
+    this.plantSize = 190,
+    this.pager,
+    this.pageIndex = 0,
+    this.poke = 0,
+  });
 
   final DeviceStatus? status;
   final bool online;
+
+  /// 1 or 2 = that plant's own sensor, shown as "Plant 1"/"Plant 2".
+  /// Null = the only plant (pot 1).
+  final int? pot;
+  final double plantSize;
+
+  /// In the plant carousel: the pager and this card's page, so the plant can
+  /// lean and lag behind while it is being swiped.
+  final PageController? pager;
+  final int pageIndex;
+
+  /// Bumped by the carousel when this card lands, so the plant bounces.
+  final int poke;
 
   @override
   ConsumerState<PlantHeroCard> createState() => _PlantHeroCardState();
@@ -58,8 +82,9 @@ class _PlantHeroCardState extends ConsumerState<PlantHeroCard> {
     final text = theme.textTheme;
     final c = theme.colorScheme;
     final s = widget.status;
-    final mood = _preview ?? moodFor(s, online: widget.online);
-    final words = moodText(mood, s, online: widget.online);
+    final pot = widget.pot;
+    final mood = _preview ?? moodFor(s, online: widget.online, pot: pot ?? 1);
+    final words = moodText(mood, s, online: widget.online, pot: pot ?? 1);
     final watering = ref.watch(commandProvider) == Command.waterNow || (s?.pumpOn ?? false);
 
     return AnimatedContainer(
@@ -72,12 +97,13 @@ class _PlantHeroCardState extends ConsumerState<PlantHeroCard> {
       padding: const EdgeInsets.fromLTRB(20, 20, 20, 22),
       child: Column(
         children: [
-          PlantBuddy(
+          _swipeLean(PlantBuddy(
             mood: mood,
             watering: watering,
-            size: 190,
+            size: widget.plantSize,
             onLongPress: kDebugMode ? _cyclePreview : null,
-          ),
+            poke: widget.poke,
+          )),
           const SizedBox(height: 8),
           AnimatedSwitcher(
             duration: Motion.medium,
@@ -108,10 +134,27 @@ class _PlantHeroCardState extends ConsumerState<PlantHeroCard> {
           ],
           const SizedBox(height: 20),
           MoistureMeter(
-            pct: _preview == null ? s?.soilPct : _previewPct(_preview!),
+            pct: _preview == null ? soilFor(s, pot ?? 1) : _previewPct(_preview!),
           ),
         ],
       ),
+    );
+  }
+
+  /// While swiping, the plant trails behind its card and leans with the motion.
+  Widget _swipeLean(Widget plant) {
+    final pager = widget.pager;
+    if (pager == null || Motion.reduced(context)) return plant;
+    return AnimatedBuilder(
+      animation: pager,
+      child: plant,
+      builder: (context, child) {
+        final d = pageOffset(pager, widget.pageIndex);
+        return Transform.translate(
+          offset: Offset(d * 70, 0),
+          child: Transform.rotate(angle: d * 0.18, alignment: Alignment.bottomCenter, child: child),
+        );
+      },
     );
   }
 
@@ -126,9 +169,18 @@ class _PlantHeroCardState extends ConsumerState<PlantHeroCard> {
 /// Horizontal soil-moisture bar with the "just right" band between the
 /// watering start and stop thresholds.
 class MoistureMeter extends StatelessWidget {
-  const MoistureMeter({super.key, required this.pct});
+  const MoistureMeter({
+    super.key,
+    required this.pct,
+    this.title = 'Soil moisture',
+    this.showRule = true,
+  });
 
   final int? pct;
+  final String title;
+
+  /// Show the "Waters below …" line under the bar.
+  final bool showRule;
 
   @override
   Widget build(BuildContext context) {
@@ -143,7 +195,7 @@ class MoistureMeter extends StatelessWidget {
     };
 
     return Semantics(
-      label: p == null ? 'Soil moisture unknown' : 'Soil moisture $p percent, $label',
+      label: p == null ? '$title unknown' : '$title $p percent, $label',
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
@@ -151,8 +203,9 @@ class MoistureMeter extends StatelessWidget {
             crossAxisAlignment: CrossAxisAlignment.baseline,
             textBaseline: TextBaseline.alphabetic,
             children: [
-              Text('Soil moisture', style: text.titleSmall),
-              const Spacer(),
+              Expanded(
+                child: Text(title, style: text.titleSmall, overflow: TextOverflow.ellipsis),
+              ),
               AnimatedDefaultTextStyle(
                 duration: Motion.medium,
                 style: text.titleSmall!.copyWith(color: color, fontWeight: FontWeight.w700),
@@ -218,11 +271,13 @@ class MoistureMeter extends StatelessWidget {
               ),
             );
           }),
-          const SizedBox(height: 4),
-          Text(
-            'Waters below ${DeviceRules.soilStartPct}%, stops at ${DeviceRules.soilStopPct}%',
-            style: text.bodySmall?.copyWith(color: c.onSurfaceVariant),
-          ),
+          if (showRule) ...[
+            const SizedBox(height: 4),
+            Text(
+              'Waters below ${DeviceRules.soilStartPct}%, stops at ${DeviceRules.soilStopPct}%',
+              style: text.bodySmall?.copyWith(color: c.onSurfaceVariant),
+            ),
+          ],
         ],
       ),
     );

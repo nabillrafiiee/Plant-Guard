@@ -38,6 +38,23 @@ void main() {
       expect(moodFor(_s(soil: 50, fault: true), online: true), PlantMood.okay);
     });
 
+    test('with two pots, the driest one decides the overall mood', () {
+      DeviceStatus two(int a, int b) => DeviceStatus(
+          updatedAt: DateTime.now(), soilPct: a, soil2Pct: b, waterOk: true, autoEnabled: true);
+      expect(moodFor(two(80, 20), online: true), PlantMood.thirsty);
+      expect(moodFor(two(80, 70), online: true), PlantMood.happy);
+      expect(moodText(PlantMood.thirsty, two(80, 20), online: true).reason, startsWith('Pot 2 is dry'));
+      expect(moodText(PlantMood.thirsty, two(20, 20), online: true).reason, startsWith('Both pots are dry'));
+    });
+
+    test('each plant can have its own mood', () {
+      final s = DeviceStatus(
+          updatedAt: DateTime.now(), soilPct: 80, soil2Pct: 20, waterOk: true, autoEnabled: true);
+      expect(moodFor(s, online: true, pot: 1), PlantMood.happy);
+      expect(moodFor(s, online: true, pot: 2), PlantMood.thirsty);
+      expect(moodText(PlantMood.thirsty, s, online: true, pot: 2).reason, startsWith('Soil is dry'));
+    });
+
     test('reason text names the real cause', () {
       expect(moodText(PlantMood.okay, _s(soil: 50, waterOk: false), online: true).reason,
           contains('tank'));

@@ -7,6 +7,7 @@ import '../../ui/format.dart';
 import '../../ui/motion.dart';
 import '../../ui/widgets.dart';
 import 'dashboard_widgets.dart';
+import 'plant_carousel.dart';
 
 class DashboardScreen extends ConsumerWidget {
   const DashboardScreen({super.key});
@@ -120,7 +121,10 @@ class _Content extends StatelessWidget {
       Widget enter(Widget w) => FadeSlideIn(index: i++, child: w);
 
       final left = [
-        enter(PlantHeroCard(status: s, online: online)),
+        if (s?.hasSoil2 ?? false)
+          enter(PlantCarousel(status: s, online: online))
+        else
+          enter(PlantHeroCard(status: s, online: online)),
         gap,
         enter(StatsGrid(status: s)),
       ];

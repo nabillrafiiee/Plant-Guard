@@ -14,6 +14,8 @@ class DeviceStatus {
     this.humidity,
     this.soilPct,
     this.soilRaw,
+    this.soil2Pct,
+    this.soil2Raw,
     this.waterOk,
     this.waterRaw,
     this.pumpOn = false,
@@ -31,6 +33,8 @@ class DeviceStatus {
         humidity: _double(m['humidity']),
         soilPct: _int(m['soil_pct']),
         soilRaw: _int(m['soil_raw']),
+        soil2Pct: _int(m['soil2_pct']),
+        soil2Raw: _int(m['soil2_raw']),
         waterOk: _bool(m['water_ok']),
         waterRaw: _int(m['water_raw']),
         pumpOn: _bool(m['pump_on']) ?? false,
@@ -47,6 +51,10 @@ class DeviceStatus {
   final double? humidity;
   final int? soilPct;
   final int? soilRaw;
+
+  /// Second soil sensor (pot 2, same pump). Null when the device has none.
+  final int? soil2Pct;
+  final int? soil2Raw;
   final bool? waterOk;
   final int? waterRaw;
   final bool pumpOn;
@@ -58,6 +66,16 @@ class DeviceStatus {
 
   /// Seconds until the next timed watering, as of [updatedAt]. Null = timer off.
   final int? nextWaterInS;
+
+  bool get hasSoil2 => soil2Pct != null;
+
+  /// The driest pot: the device waters when this drops below the start threshold.
+  int? get driestSoilPct => switch ((soilPct, soil2Pct)) {
+        (final a?, final b?) => a < b ? a : b,
+        (final a?, null) => a,
+        (null, final b?) => b,
+        _ => null,
+      };
 
   bool isOnlineAt(DateTime now, Duration offlineAfter) =>
       now.difference(updatedAt) < offlineAfter;
@@ -130,6 +148,7 @@ class HistoryPoint {
     this.soilPct,
     this.tempC,
     this.humidity,
+    this.soil2Pct,
     this.waterLow = false,
   });
 
@@ -138,6 +157,7 @@ class HistoryPoint {
         soilPct: _double(m['soil_pct']),
         tempC: _double(m['temp_c']),
         humidity: _double(m['humidity']),
+        soil2Pct: _double(m['soil2_pct']),
         waterLow: _bool(m['water_low']) ?? false,
       );
 
@@ -145,6 +165,7 @@ class HistoryPoint {
   final double? soilPct;
   final double? tempC;
   final double? humidity;
+  final double? soil2Pct;
   final bool waterLow;
 }
 
